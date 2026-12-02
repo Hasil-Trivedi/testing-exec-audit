@@ -1,0 +1,17 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: security
+  namespace: argocd
+spec:
+  description: Fluentbit on every pod
+  sourceRepos:
+    - https://github.com/Hasil-Trivedi/testing-exec-audit.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: fluentbit
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"

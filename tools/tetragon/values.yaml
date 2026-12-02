@@ -1,0 +1,11 @@
+tetragon:
+  tetragon:
+    enableK8sAPI: true
+    enablePolicyFilter: true
+    exportAllowList: |-
+      {"namespace": ["app"]}
+    exportDenyList: |-
+      {"health_check":true}
+      {"namespace":["","cilium","kube-system"]}
+  export:
+    mode: stdout

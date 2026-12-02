@@ -1,0 +1,5 @@
+argo-cd:
+  configs:
+    cm:
+      exec.enabled: true
+      exec.shells: "bash,sh"
