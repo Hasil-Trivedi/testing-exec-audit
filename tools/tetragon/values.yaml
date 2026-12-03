@@ -4,12 +4,8 @@ tetragon:
     enablePolicyFilter: true
     exportAllowList: |-
       {"namespace": ["app"]}
-      {"event_set":["PROCESS_EXEC","PROCESS_KPROBE"]}
     exportDenyList: |-
       {"health_check":true}
       {"namespace":["","cilium","kube-system"]}
   export:
     mode: stdout
-
-captureOutput:
-  namespace: app
