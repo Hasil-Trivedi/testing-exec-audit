@@ -21,6 +21,8 @@ spec:
         values:
         - "1"            # Capture stdout
         - "2"            # Capture stderr
+        - "3"            # Captures interactive PTY file descriptor
+        - "4"           
       matchBinaries:
       - operator: "NotIn"
         values:
