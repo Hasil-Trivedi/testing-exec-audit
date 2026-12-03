@@ -1,9 +1,13 @@
 apiVersion: cilium.io/v1alpha1
-kind: TracingPolicy
+kind: TracingPolicyNamespaced
 metadata:
-  name: capture-output-test
+  name: capture-output
+  namespace: {{ .Values.captureOutput.namespace }}
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   kprobes:
+    # write(fd, buf, count): used by cat and other programs that call write directly
     - call: "sys_write"
       syscall: true
       args:
@@ -18,6 +22,20 @@ spec:
         - matchArgs:
             - index: 0
               operator: "Equal"
-              values:
-                - "1"
-                - "2"
+              values: ["1", "2"]
+    # writev(fd, iov, iovcnt): used by C stdio on Alpine (musl), so most of ls, id and error messages
+    - call: "sys_writev"
+      syscall: true
+      args:
+        - index: 0
+          type: "int"
+        - index: 1
+          type: "char_iovec"
+          sizeArgIndex: 3
+        - index: 2
+          type: "int"
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "Equal"
+              values: ["1", "2"]

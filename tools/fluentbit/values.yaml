@@ -34,12 +34,10 @@ fluent-bit:
   # Lua script: builds the slim record and a readable session id
   luaScripts:
     slim.lua: |
-      -- slim.lua
-      -- Called once per record. Handles two Tetragon event types:
-      --   process_exec   -> a command started          (event = "exec")
-      --   process_kprobe -> a write to stdout/stderr   (event = "output")
-      -- Builds a small record plus a "session" id for the rewrite_tag filter.
-      -- Returns -1 to drop a record and 2 to keep the new one.
+      -- slim.lua (capture-all test version)
+      -- Called once per record. Keeps every exec event and every captured write (stdout/stderr).
+      -- Nothing is filtered by namespace, binary or session; the TracingPolicy limits what Tetragon sends.
+      -- Returns -1 to drop a record (only exit events and unknown types) and 2 to keep the new one.
 
       -- Step 1: the base64 alphabet, used by the decoder below
       local b = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -65,10 +63,8 @@ fluent-bit:
       end
 
       -- Step 3: settings
-      -- namespaces to keep (this replaces the grep filter); add more as needed
-      local allowed_ns = { app = true }
       -- maximum characters of captured output kept per record
-      local MAX_OUTPUT = 2000
+      local MAX_OUTPUT = 4000
 
       -- Step 4: main function, called by Fluent Bit for every record
       function slim(tag, timestamp, record)
@@ -87,25 +83,14 @@ fluent-bit:
         local pod = p["pod"] or {}
         local c   = pod["container"] or {}
 
-        -- 4c. namespace filter: drop events from other namespaces and from the node itself
-        if not allowed_ns[pod["namespace"] or ""] then
-          return -1, timestamp, record
-        end
-
-        -- 4d. drop the runc init events so they don't create stray one-event streams
-        if kind == "exec" and string.find(p["binary"] or "", "^/proc/self/fd/") then
-          return -1, timestamp, record
-        end
-
-        -- 4e. readable session id from parent_exec_id: ip-10-0-1-23:0:9148 -> ip-10-0-1-23-0-9148
-        --     (CloudWatch stream names cannot contain ":" or "*", so they become "-")
+        -- 4c. readable session id from parent_exec_id
         local sid = p["parent_exec_id"] or "unknown"
         local ok, decoded = pcall(b64dec, sid)   -- pcall: if decoding fails, keep the raw value
         if ok and decoded ~= "" then
           sid = string.gsub(decoded, "[:*]", "-")
         end
 
-        -- 4f. fields common to both event kinds
+        -- 4d. fields common to both event kinds
         local bin = p["binary"] or ""
         local new = {
           event     = kind,
@@ -122,13 +107,13 @@ fluent-bit:
         }
 
         if kind == "exec" then
-          -- 4g. command events: args is always present (empty when there are none);
-          --     cmd is the full command line, for example "/bin/cat /etc/passwd"
+          -- 4e. command events: args is always present (empty when there are none)
           local args = p["arguments"] or ""
           new.args = args
           new.cmd  = string.gsub(bin .. " " .. args, "%s+$", "")
         else
-          -- 4h. output events: args[1] is the file descriptor, args[2] is the written bytes
+          -- 4f. output events: fn tells which syscall produced it (write or writev)
+          new.fn = ev["function_name"]
           local a      = ev["args"] or {}
           local fdarg  = a[1] or {}
           local bufarg = a[2] or {}
@@ -141,17 +126,23 @@ fluent-bit:
           elseif bufarg["string_arg"] ~= nil then
             text = bufarg["string_arg"]
           end
-          if text == nil or text == "" then
-            return -1, timestamp, record         -- nothing useful was captured
-          end
 
-          -- replace control characters (colors, cursor moves) but keep newline, return and tab
-          text = string.gsub(text, "[\1-\8\11\12\14-\31\127]", "?")
-
-          -- cut very long output
-          if #text > MAX_OUTPUT then
-            text = string.sub(text, 1, MAX_OUTPUT)
-            new.truncated = true
+          if text == nil then
+            -- keep the record anyway and list the keys found, so the real field name is visible
+            local keys = {}
+            for k, _ in pairs(bufarg) do keys[#keys + 1] = tostring(k) end
+            table.sort(keys)
+            new.arg_keys = table.concat(keys, ",")
+            new.output   = ""
+          else
+            -- replace control characters (colors, cursor moves) but keep newline, return and tab
+            text = string.gsub(text, "[\1-\8\11\12\14-\31\127]", "?")
+            -- cut very long output
+            if #text > MAX_OUTPUT then
+              text = string.sub(text, 1, MAX_OUTPUT)
+              new.truncated = true
+            end
+            new.output = text
           end
 
           -- file descriptor 2 is stderr, anything else (normally 1) is stdout
@@ -160,10 +151,9 @@ fluent-bit:
           else
             new.stream = "stdout"
           end
-          new.output = text
         end
 
-        -- 4i. return the new record; 2 = record changed, original timestamp kept
+        -- 4g. return the new record; 2 = record changed, original timestamp kept
         return 2, timestamp, new
       end
 
@@ -180,6 +170,8 @@ fluent-bit:
           Refresh_Interval  5
 
     filters: |
+      # FILTER 1: expand the JSON text in "message" into real fields
+      # (the "invalid time format" warnings are harmless and can be cleaned up later)
       [FILTER]
           Name         parser
           Match        tetragon.audit
@@ -187,29 +179,18 @@ fluent-bit:
           Parser       json
           Reserve_Data On
 
+      # FILTER 2: shape every exec and output record (nothing is dropped except exit events)
       [FILTER]
           Name    lua
           Match   tetragon.audit
           script  /fluent-bit/scripts/slim.lua
           call    slim
 
-      [FILTER]
-          Name          rewrite_tag
-          Match         tetragon.audit
-          Rule          $session ^(.+)$ $1 false
-          Emitter_Name  session_emitter
-
     outputs: |
       [OUTPUT]
           Name               cloudwatch_logs
-          Match              *
+          Match              tetragon.audit
           region             ap-south-1
           log_group_name     /eks/tetragon-audit-test/tetragon-audit
-          log_stream_prefix  session-
+          log_stream_name    tetragon-all
           auto_create_group  false
-
-      # Debugging only: uncomment to print the slim records in the Fluent Bit pod logs
-      # [OUTPUT]
-      #     Name    stdout
-      #     Match   *
-      #     Format  json_lines

@@ -13,7 +13,3 @@ tetragon:
 
 captureOutput:
   namespace: app
-  binaries:
-    - /bin/ls
-    - /bin/cat
-    - /usr/bin/id
