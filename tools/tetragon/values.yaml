@@ -11,6 +11,10 @@ tetragon:
   export:
     mode: stdout
 
+resources:
+  limits:
+    memory: 1Gi
+
 captureOutput:
   namespace: app
   binaries:
