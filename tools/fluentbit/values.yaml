@@ -1,7 +1,4 @@
 # tools/fluentbit/values.yaml
-# Everything is nested under "fluent-bit:" because the dependency in Chart.yaml is named fluent-bit.
-# Namespace (fluentbit) is set in the Argo CD Application, not here.
-
 fluent-bit:
   kind: DaemonSet
 
@@ -9,7 +6,6 @@ fluent-bit:
     create: false
     name: fluent-bit
 
-  # Run on every node, including tainted ones
   tolerations:
     - operator: Exists
 
@@ -21,7 +17,6 @@ fluent-bit:
       cpu: 200m
       memory: 128Mi
 
-  # Keep tail offsets on the node so restarts don't re-read or lose events
   extraVolumes:
     - name: fb-state
       hostPath:
@@ -31,7 +26,7 @@ fluent-bit:
     - name: fb-state
       mountPath: /var/fluent-bit/state
 
-  # Lua script: builds the slim record and a readable session id
+  # Lua script: builds slim records for BOTH command inputs (exec) and outputs (kprobe)
   luaScripts:
     slim.lua: |
       local b = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -51,48 +46,106 @@ fluent-bit:
         end))
       end
 
-      function slim(tag, timestamp, record)
-        local pe = record["process_exec"]
-        if pe == nil then
-          return -1, timestamp, record            -- drop anything that is not an exec
-        end
-        local p   = pe["process"] or {}
-        local pod = p["pod"] or {}
-        local c   = pod["container"] or {}
-
-        -- drop the runc init events so they don't create stray one-event streams
-        if string.find(p["binary"] or "", "^/proc/self/fd/") then
-          return -1, timestamp, record
-        end
-
-        -- readable session id: minikube:0:9148 -> minikube-0-9148
-        local sid = p["parent_exec_id"] or "unknown"
+      local function decode_session(raw_sid)
+        local sid = raw_sid or "unknown"
         local ok, decoded = pcall(b64dec, sid)
         if ok and decoded ~= "" then
           sid = string.gsub(decoded, "[:*]", "-")
         end
+        return sid
+      end
 
-        -- arguments: Tetragon omits the field when a command has none,
-        -- so default to an empty string to keep the field in every record
-        local bin  = p["binary"] or ""
-        local args = p["arguments"] or ""
-        local cmd  = string.gsub(bin .. " " .. args, "%s+$", "")
+      function slim(tag, timestamp, record)
+        local pe = record["process_exec"]
+        local kp = record["process_kprobe"]
 
-        local new = {
-          time      = record["time"],
-          node      = record["node_name"],
-          ns        = pod["namespace"],
-          pod       = pod["name"],
-          container = c["name"],
-          bin       = bin,
-          args      = args,
-          cmd       = cmd,
-          uid       = p["uid"],
-          cwd       = p["cwd"],
-          exec_id   = p["exec_id"],
-          session   = sid,
-        }
-        return 2, timestamp, new                  -- 2 = record changed, timestamp kept
+        -- 1. Handle Command Input (process_exec)
+        if pe ~= nil then
+          local p   = pe["process"] or {}
+          local pod = p["pod"] or {}
+          local c   = pod["container"] or {}
+
+          -- Filter to namespace "app" (replaces the old grep filter)
+          if pod["namespace"] ~= "app" then
+            return -1, timestamp, record
+          end
+
+          -- Drop runc init events
+          if string.find(p["binary"] or "", "^/proc/self/fd/") then
+            return -1, timestamp, record
+          end
+
+          local bin  = p["binary"] or ""
+          local args = p["arguments"] or ""
+          local cmd  = string.gsub(bin .. " " .. args, "%s+$", "")
+
+          local new = {
+            type      = "command_input",
+            time      = record["time"],
+            node      = record["node_name"],
+            ns        = pod["namespace"],
+            pod       = pod["name"],
+            container = c["name"],
+            bin       = bin,
+            args      = args,
+            cmd       = cmd,
+            uid       = p["uid"],
+            cwd       = p["cwd"],
+            exec_id   = p["exec_id"],
+            session   = decode_session(p["parent_exec_id"]),
+          }
+          return 2, timestamp, new
+        end
+
+        -- 2. Handle Command Output (process_kprobe from capture-command-output)
+        if kp ~= nil and kp["policy_name"] == "capture-command-output" then
+          local p   = kp["process"] or {}
+          local pod = p["pod"] or {}
+          local c   = pod["container"] or {}
+
+          if pod["namespace"] ~= "app" then
+            return -1, timestamp, record
+          end
+
+          local bin = p["binary"] or ""
+
+          -- Drop interactive /bin/sh keystroke echoes, prompts, and runc noise
+          if bin == "/bin/sh" or string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
+            return -1, timestamp, record
+          end
+
+          -- Extract and Base64-decode bytes_arg from args[2] (Lua is 1-indexed)
+          local args_tbl = kp["args"] or {}
+          local b64_out  = (args_tbl[2] or {})["bytes_arg"]
+          if b64_out == nil or b64_out == "" then
+            return -1, timestamp, record
+          end
+
+          local ok, decoded_out = pcall(b64dec, b64_out)
+          if not ok or decoded_out == "" then
+            return -1, timestamp, record
+          end
+
+          -- Strip trailing newline for cleaner single-line CloudWatch JSON entries
+          decoded_out = string.gsub(decoded_out, "[\r\n]+$", "")
+
+          local new = {
+            type      = "command_output",
+            time      = record["time"],
+            node      = record["node_name"],
+            ns        = pod["namespace"],
+            pod       = pod["name"],
+            container = c["name"],
+            bin       = bin,
+            output    = decoded_out,
+            exec_id   = p["exec_id"],
+            session   = decode_session(p["parent_exec_id"]),
+          }
+          return 2, timestamp, new
+        end
+
+        -- Drop all other events
+        return -1, timestamp, record
       end
 
   config:
@@ -115,10 +168,8 @@ fluent-bit:
           Parser       json
           Reserve_Data On
 
-      [FILTER]
-          Name   grep
-          Match  tetragon.audit
-          Regex  $process_exec['process']['pod']['namespace'] ^app$ 
+      # Note: Namespace filtering is now handled inside slim.lua so both
+      # process_exec (inputs) and process_kprobe (outputs) pass through.
 
       [FILTER]
           Name    lua
@@ -140,9 +191,3 @@ fluent-bit:
           log_group_name     /eks/tetragon-audit-test/tetragon-audit
           log_stream_prefix  session-
           auto_create_group  false
-
-      # Debugging only: uncomment to print the slim records in the Fluent Bit pod logs
-      # [OUTPUT]
-      #     Name    stdout
-      #     Match   *
-      #     Format  json_lines
