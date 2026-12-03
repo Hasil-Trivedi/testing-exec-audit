@@ -5,7 +5,7 @@ metadata:
   namespace: "app"
 spec:
   kprobes:
-  # 1. Captures standard writes (shell commands, echo, cat, stderr)
+  # 1. Captures standard writes (/bin/sh, echo, cat, errors)
   - call: "sys_write"
     syscall: true
     args:
@@ -30,7 +30,7 @@ spec:
     - index: 0
       type: "int"
     - index: 1
-      type: "iovec"
+      type: "char_iovec"
       sizeArgIndex: 3
     - index: 2
       type: "int"
