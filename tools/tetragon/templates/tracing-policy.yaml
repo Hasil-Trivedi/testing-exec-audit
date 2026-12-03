@@ -27,6 +27,6 @@ spec:
         - "/fluent-bit/bin/fluent-bit"
         - "/usr/bin/fluent-bit"
         - "/opt/fluent-bit/bin/fluent-bit"
-      matchNamespace:
+      matchNamespaces:
       - namespace: "fluentbit"
         operator: "NotIn"
