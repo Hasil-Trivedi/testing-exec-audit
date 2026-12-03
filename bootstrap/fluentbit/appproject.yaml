@@ -12,6 +12,8 @@ spec:
       namespace: fluentbit
     - server: https://kubernetes.default.svc
       namespace: kube-system
+    - server: https://kubernetes.default.svc
+      namespace: app
   clusterResourceWhitelist:
     - group: "*"
       kind: "*"
