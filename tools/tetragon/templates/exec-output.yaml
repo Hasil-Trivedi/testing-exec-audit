@@ -1,10 +1,7 @@
 apiVersion: cilium.io/v1alpha1
-kind: TracingPolicyNamespaced
+kind: TracingPolicy
 metadata:
-  name: capture-output
-  namespace: {{ .Values.captureOutput.namespace }}
-  annotations:
-    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  name: capture-output-test
 spec:
   kprobes:
     - call: "sys_write"
@@ -24,9 +21,3 @@ spec:
               values:
                 - "1"
                 - "2"
-          matchBinaries:
-            - operator: "In"
-              values:
-                {{- range .Values.captureOutput.binaries }}
-                - {{ . | quote }}
-                {{- end }}
