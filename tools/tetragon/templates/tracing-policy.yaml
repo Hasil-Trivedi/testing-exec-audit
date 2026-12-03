@@ -1,0 +1,29 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "capture-command-output"
+spec:
+  kprobes:
+  - call: "sys_write"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"        # File descriptor (1 = stdout, 2 = stderr)
+    - index: 1
+      type: "char_buf"   # The actual output text buffer
+      sizeArgIndex: 3    # Length of the data written
+    - index: 2
+      type: "size_t"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values:
+        - "1"            # Capture stdout
+        - "2"            # Capture stderr
+      matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/fluent-bit/bin/fluent-bit"
+        - "/usr/bin/fluent-bit"
+        - "/opt/fluent-bit/bin/fluent-bit"
