@@ -5,13 +5,38 @@ metadata:
   namespace: "app"
 spec:
   kprobes:
-  - call: "tty_write"
-    syscall: false
+  # 1. Captures standard writes (shell commands, echo, cat, stderr)
+  - call: "sys_write"
+    syscall: true
     args:
     - index: 0
-      type: "nop"
+      type: "int"
     - index: 1
       type: "char_buf"
       sizeArgIndex: 3
     - index: 2
       type: "size_t"
+    selectors:
+    - matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/proc/self/fd/7"
+        - "/usr/sbin/runc"
+
+  # 2. Captures vectored writes (Alpine busybox ls directory output)
+  - call: "sys_writev"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"
+    - index: 1
+      type: "iovec"
+      sizeArgIndex: 3
+    - index: 2
+      type: "int"
+    selectors:
+    - matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/proc/self/fd/7"
+        - "/usr/sbin/runc"
