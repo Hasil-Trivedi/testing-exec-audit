@@ -10,3 +10,10 @@ tetragon:
       {"namespace":["","cilium","kube-system"]}
   export:
     mode: stdout
+
+captureOutput:
+  namespace: app
+  binaries:
+    - /bin/ls
+    - /bin/cat
+    - /usr/bin/id
