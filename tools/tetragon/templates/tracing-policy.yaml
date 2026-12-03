@@ -5,7 +5,6 @@ metadata:
   namespace: "app"
 spec:
   kprobes:
-  # 1. Captures standard writes (/bin/sh, echo, cat, errors)
   - call: "sys_write"
     syscall: true
     args:
@@ -20,10 +19,10 @@ spec:
     - matchBinaries:
       - operator: "NotIn"
         values:
+        - "/bin/sh"
         - "/proc/self/fd/7"
         - "/usr/sbin/runc"
 
-  # 2. Captures vectored writes (Alpine busybox ls directory output)
   - call: "sys_writev"
     syscall: true
     args:
@@ -38,5 +37,6 @@ spec:
     - matchBinaries:
       - operator: "NotIn"
         values:
+        - "/bin/sh"
         - "/proc/self/fd/7"
         - "/usr/sbin/runc"
