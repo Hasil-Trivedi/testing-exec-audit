@@ -23,19 +23,3 @@ spec:
             - index: 0
               operator: "Equal"
               values: ["1", "2"]
-    # writev(fd, iov, iovcnt): used by C stdio on Alpine (musl), so most of ls, id and error messages
-    - call: "sys_writev"
-      syscall: true
-      args:
-        - index: 0
-          type: "int"
-        - index: 1
-          type: "char_iovec"
-          sizeArgIndex: 3
-        - index: 2
-          type: "int"
-      selectors:
-        - matchArgs:
-            - index: 0
-              operator: "Equal"
-              values: ["1", "2"]
