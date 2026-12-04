@@ -5,3 +5,4 @@ crash.log
 *.tfvars
 .terraform.lock.hcl
 "@ | Out-File -Encoding ascii -Append .gitignoregit log origin/main..main --oneline
+extra.txt
