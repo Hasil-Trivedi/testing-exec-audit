@@ -9,6 +9,3 @@ tetragon:
       {"namespace":["","cilium","kube-system"]}
   export:
     mode: stdout
-  
-  nodeSelector:
-    tetragon-disabled: "false"
