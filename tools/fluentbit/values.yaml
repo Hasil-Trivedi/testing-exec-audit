@@ -156,7 +156,8 @@ fluent-bit:
 
         -- Not part of any terminal session -> caller will drop the event
         return nil
-      end ]==]
+      ]==]
+      end 
 
       -- TEMP
       if eid ~= "" then session_map[eid] = "unfiltered" end
