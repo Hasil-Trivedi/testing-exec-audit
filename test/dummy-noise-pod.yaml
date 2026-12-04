@@ -2,7 +2,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: noisy-background-simulator
-  namespace: app
+  namespace: noise
 spec:
   containers:
   - name: noisy-app

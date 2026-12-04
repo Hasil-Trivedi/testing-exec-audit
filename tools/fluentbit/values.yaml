@@ -26,13 +26,47 @@ fluent-bit:
     - name: fb-state
       mountPath: /var/fluent-bit/state
 
-  # Lua script: builds slim records for BOTH command inputs (exec) and outputs (kprobe)
   luaScripts:
     slim.lua: |
       local b = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
-      -- In-memory buffer to combine multi-line output per command (keyed by exec_id)
-      local out_buf = {}
+      -- In-memory buffers
+      local out_buf     = {}  -- Combines multi-line output per command (keyed by exec_id)
+      local session_map = {}  -- Maps all child commands/subshells back to the root TTY session ID
+
+      -- 1. Namespaces to always ignore
+      local ignored_ns = {
+        ["kube-system"]       = true,
+        ["fluentbit"]         = true,
+        ["argocd"]            = true,
+        ["datadog"]           = true,
+        ["amazon-cloudwatch"] = true,
+      }
+
+      -- 2. Namespaces to explicitly allow (set to nil or comment out the check below to allow ALL non-ignored namespaces)
+      local allowed_ns = {
+        ["app"] = true,
+        ["noise"] = true,
+      }
+
+      -- 3. Interactive shells whose output should not be logged as keystrokes
+      local shell_bins = {
+        ["/bin/sh"]       = true,
+        ["/bin/bash"]     = true,
+        ["/usr/bin/bash"] = true,
+        ["/bin/ash"]      = true,
+      }
+
+      -- 4. Noisy binaries/probes to always ignore
+      local ignored_bins = {
+        ["/usr/sbin/runc"]             = true,
+        ["/usr/bin/lsblk"]             = true,
+        ["/bin/lsblk"]                 = true,
+        ["/usr/bin/blkid"]             = true,
+        ["/sbin/blkid"]                = true,
+        ["/usr/bin/clickhouse-client"] = true,
+        ["/opt/datadog-agent/bin/agent"] = true,
+      }
 
       local function b64dec(data)
         data = string.gsub(data, '[^' .. b .. '=]', '')
@@ -49,15 +83,15 @@ fluent-bit:
         end))
       end
 
-      -- Strip ANSI terminal color/cursor escape codes (\x1b[1;34m, \x1b[m, etc.)
+      -- Strip ANSI terminal color/cursor escape codes
       local function strip_ansi(str)
         str = string.gsub(str, "\27%[[0-9;?]*[a-zA-Z]", "")
         str = string.gsub(str, "\r", "")
         return str
       end
 
-      local function decode_session(raw_sid)
-        local sid = raw_sid or "unknown"
+      local function format_id(raw_id)
+        local sid = raw_id or "unknown"
         local ok, decoded = pcall(b64dec, sid)
         if ok and decoded ~= "" then
           sid = string.gsub(decoded, "[:*]", "-")
@@ -65,36 +99,85 @@ fluent-bit:
         return sid
       end
 
-      function slim(tag, timestamp, record)
-        local pe   = record["process_exec"]
-        local kp   = record["process_kprobe"]
-        local pex  = record["process_exit"]
+      -- Resolves the root TTY terminal session ID (returns nil for probes/non-TTY automation)
+      local function get_tty_session(p, parent)
+        local eid         = p["exec_id"] or ""
+        local peid        = p["parent_exec_id"] or ""
+        local bin         = p["binary"] or ""
+        local args        = p["arguments"] or ""
+        local parent_args = (parent or {})["arguments"] or ""
 
-        -- Helper: returns true ONLY if this is an interactive exec/terminal session
-        -- (in_init_tree == false means spawned via kubectl exec / ArgoCD terminal, NOT main container app)
-        local function is_terminal_session(p)
-          if p == nil then return false end
-          if p["in_init_tree"] == true then return false end
-          local pod = p["pod"]
-          if pod == nil then return false end
-          return true
+        -- A. Already tracked child command -> return its root session ID
+        if eid ~= "" and session_map[eid] ~= nil then
+          return session_map[eid]
         end
+
+        -- B. Parent is a tracked interactive shell/subshell -> inherit its session ID
+        if peid ~= "" and session_map[peid] ~= nil then
+          if eid ~= "" then
+            session_map[eid] = session_map[peid]
+          end
+          return session_map[peid]
+        end
+
+        -- C. New session root: ONLY allow interactive TTY sessions (--console-socket from ArgoCD UI / kubectl exec -it)
+        --    or an interactive shell without '-c'
+        local is_tty_exec = string.find(parent_args, "%-%-console%-socket") ~= nil
+        local is_interactive_shell = shell_bins[bin] and not string.find(args, "^%-c")
+
+        if is_tty_exec or is_interactive_shell then
+          local root_sid = format_id(eid ~= "" and eid or peid)
+          if eid ~= "" then
+            session_map[eid] = root_sid
+          end
+          return root_sid
+        end
+
+        -- Not part of an interactive terminal session (e.g., health probe, cron, daemon) -> drop
+        return nil
+      end
+
+      -- Common pod & process checks
+      local function is_allowed_process(p)
+        if p == nil then return false end
+        if p["in_init_tree"] == true then return false end
+
+        local pod = p["pod"]
+        if pod == nil then return false end
+
+        local ns = pod["namespace"] or ""
+        if ignored_ns[ns] then return false end
+        if allowed_ns ~= nil and not allowed_ns[ns] then return false end
+
+        local bin = p["binary"] or ""
+        local cwd = p["cwd"] or ""
+        if ignored_bins[bin] or string.find(bin, "^/proc/self/fd/") or string.find(cwd, "^/tmp/_argocd%-repo") then
+          return false
+        end
+
+        return true
+      end
+
+      function slim(tag, timestamp, record)
+        local pe  = record["process_exec"]
+        local kp  = record["process_kprobe"]
+        local pex = record["process_exit"]
 
         -- 1. Command Input (process_exec)
         if pe ~= nil then
           local p = pe["process"] or {}
-          if not is_terminal_session(p) then
+          if not is_allowed_process(p) then
             return -1, timestamp, record
           end
 
-          local pod = p["pod"] or {}
-          local c   = pod["container"] or {}
-          local bin = p["binary"] or ""
-
-          if string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
+          local root_sid = get_tty_session(p, pe["parent"])
+          if root_sid == nil then
             return -1, timestamp, record
           end
 
+          local pod  = p["pod"] or {}
+          local c    = pod["container"] or {}
+          local bin  = p["binary"] or ""
           local args = p["arguments"] or ""
           local cmd  = string.gsub(bin .. " " .. args, "%s+$", "")
 
@@ -111,7 +194,7 @@ fluent-bit:
             uid       = p["uid"],
             cwd       = p["cwd"],
             exec_id   = p["exec_id"],
-            session   = decode_session(p["parent_exec_id"]),
+            session   = root_sid,
           }
           return 2, timestamp, new
         end
@@ -119,13 +202,18 @@ fluent-bit:
         -- 2. Buffer Command Output lines (process_kprobe)
         if kp ~= nil and kp["policy_name"] == "capture-command-output" then
           local p = kp["process"] or {}
-          if not is_terminal_session(p) then
+          if not is_allowed_process(p) then
             return -1, timestamp, record
           end
 
           local bin = p["binary"] or ""
-          if bin == "/bin/sh" or bin == "/bin/bash" or bin == "/usr/bin/bash"
-             or string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
+          -- Skip shell echo/prompt characters
+          if shell_bins[bin] then
+            return -1, timestamp, record
+          end
+
+          local root_sid = get_tty_session(p, kp["parent"])
+          if root_sid == nil then
             return -1, timestamp, record
           end
 
@@ -153,7 +241,12 @@ fluent-bit:
           local p   = pex["process"] or {}
           local eid = p["exec_id"] or ""
 
-          if eid ~= "" and out_buf[eid] ~= nil then
+          local root_sid = get_tty_session(p, pex["parent"])
+          if eid ~= "" then
+            session_map[eid] = nil
+          end
+
+          if eid ~= "" and out_buf[eid] ~= nil and root_sid ~= nil then
             local full_output = string.gsub(out_buf[eid], "[\r\n]+$", "")
             out_buf[eid] = nil
 
@@ -175,7 +268,7 @@ fluent-bit:
               exit_code = pex["status"],
               output    = full_output,
               exec_id   = eid,
-              session   = decode_session(p["parent_exec_id"]),
+              session   = root_sid,
             }
             return 2, timestamp, new
           end
@@ -204,15 +297,11 @@ fluent-bit:
           Parser       json
           Reserve_Data On
 
-      # Note: Namespace filtering is now handled inside slim.lua so both
-      # process_exec (inputs) and process_kprobe (outputs) pass through.
-
       [FILTER]
           Name    lua
           Match   tetragon.audit
           script  /fluent-bit/scripts/slim.lua
           call    slim
-
       [FILTER]
           Name          rewrite_tag
           Match         tetragon.audit
