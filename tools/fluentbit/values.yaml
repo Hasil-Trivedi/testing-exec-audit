@@ -9,6 +9,8 @@ fluent-bit:
   tolerations:
     - operator: Exists
 
+  nodeSelector:
+    fluentbit-disabled: "true"
   resources:
     requests:
       cpu: 50m
