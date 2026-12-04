@@ -31,6 +31,9 @@ fluent-bit:
     slim.lua: |
       local b = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
+      -- In-memory buffer to combine multi-line output per command (keyed by exec_id)
+      local out_buf = {}
+
       local function b64dec(data)
         data = string.gsub(data, '[^' .. b .. '=]', '')
         return (data:gsub('.', function(x)
@@ -46,6 +49,13 @@ fluent-bit:
         end))
       end
 
+      -- Strip ANSI terminal color/cursor escape codes (\x1b[1;34m, \x1b[m, etc.)
+      local function strip_ansi(str)
+        str = string.gsub(str, "\27%[[0-9;?]*[a-zA-Z]", "")
+        str = string.gsub(str, "\r", "")
+        return str
+      end
+
       local function decode_session(raw_sid)
         local sid = raw_sid or "unknown"
         local ok, decoded = pcall(b64dec, sid)
@@ -56,26 +66,25 @@ fluent-bit:
       end
 
       function slim(tag, timestamp, record)
-        local pe = record["process_exec"]
-        local kp = record["process_kprobe"]
+        local pe   = record["process_exec"]
+        local kp   = record["process_kprobe"]
+        local pex  = record["process_exit"]
 
-        -- 1. Handle Command Input (process_exec)
+        -- 1. Command Input (process_exec)
         if pe ~= nil then
           local p   = pe["process"] or {}
           local pod = p["pod"] or {}
           local c   = pod["container"] or {}
 
-          -- Filter to namespace "app" (replaces the old grep filter)
           if pod["namespace"] ~= "app" then
             return -1, timestamp, record
           end
 
-          -- Drop runc init events
-          if string.find(p["binary"] or "", "^/proc/self/fd/") then
+          local bin = p["binary"] or ""
+          if string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
             return -1, timestamp, record
           end
 
-          local bin  = p["binary"] or ""
           local args = p["arguments"] or ""
           local cmd  = string.gsub(bin .. " " .. args, "%s+$", "")
 
@@ -97,24 +106,20 @@ fluent-bit:
           return 2, timestamp, new
         end
 
-        -- 2. Handle Command Output (process_kprobe from capture-command-output)
+        -- 2. Buffer Command Output lines (process_kprobe)
         if kp ~= nil and kp["policy_name"] == "capture-command-output" then
           local p   = kp["process"] or {}
           local pod = p["pod"] or {}
-          local c   = pod["container"] or {}
+          local bin = p["binary"] or ""
 
           if pod["namespace"] ~= "app" then
             return -1, timestamp, record
           end
 
-          local bin = p["binary"] or ""
-
-          -- Drop interactive /bin/sh keystroke echoes, prompts, and runc noise
           if bin == "/bin/sh" or string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
             return -1, timestamp, record
           end
 
-          -- Extract and Base64-decode bytes_arg from args[2] (Lua is 1-indexed)
           local args_tbl = kp["args"] or {}
           local b64_out  = (args_tbl[2] or {})["bytes_arg"]
           if b64_out == nil or b64_out == "" then
@@ -122,29 +127,49 @@ fluent-bit:
           end
 
           local ok, decoded_out = pcall(b64dec, b64_out)
-          if not ok or decoded_out == "" then
-            return -1, timestamp, record
+          if ok and decoded_out ~= "" then
+            local eid = p["exec_id"] or "unknown"
+            local clean_chunk = strip_ansi(decoded_out)
+            out_buf[eid] = (out_buf[eid] or "") .. clean_chunk
           end
 
-          -- Strip trailing newline for cleaner single-line CloudWatch JSON entries
-          decoded_out = string.gsub(decoded_out, "[\r\n]+$", "")
-
-          local new = {
-            type      = "command_output",
-            time      = record["time"],
-            node      = record["node_name"],
-            ns        = pod["namespace"],
-            pod       = pod["name"],
-            container = c["name"],
-            bin       = bin,
-            output    = decoded_out,
-            exec_id   = p["exec_id"],
-            session   = decode_session(p["parent_exec_id"]),
-          }
-          return 2, timestamp, new
+          -- Hold back individual lines until process_exit flushes the full output
+          return -1, timestamp, record
         end
 
-        -- Drop all other events
+        -- 3. Flush Combined Command Output when command finishes (process_exit)
+        if pex ~= nil then
+          local p   = pex["process"] or {}
+          local pod = p["pod"] or {}
+          local c   = pod["container"] or {}
+          local eid = p["exec_id"] or ""
+
+          if eid ~= "" and out_buf[eid] ~= nil then
+            local full_output = string.gsub(out_buf[eid], "[\r\n]+$", "")
+            out_buf[eid] = nil  -- Free memory
+
+            local bin  = p["binary"] or ""
+            local args = p["arguments"] or ""
+            local cmd  = string.gsub(bin .. " " .. args, "%s+$", "")
+
+            local new = {
+              type      = "command_output",
+              time      = record["time"],
+              node      = record["node_name"],
+              ns        = pod["namespace"],
+              pod       = pod["name"],
+              container = c["name"],
+              bin       = bin,
+              cmd       = cmd,
+              exit_code = pex["status"],
+              output    = full_output,
+              exec_id   = eid,
+              session   = decode_session(p["parent_exec_id"]),
+            }
+            return 2, timestamp, new
+          end
+        end
+
         return -1, timestamp, record
       end
 
