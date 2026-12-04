@@ -11,7 +11,4 @@ tetragon:
     mode: stdout
   
   nodeSelector:
-    tetragon-enabled: "false"
-
-tetragonOperator:
-  replicas: 0
+    tetragon-disabled: "false"
