@@ -9,3 +9,9 @@ tetragon:
       {"namespace":["","cilium","kube-system"]}
   export:
     mode: stdout
+  
+  nodeSelector:
+    tetragon-enabled: "false"
+
+tetragonOperator:
+  replicas: 0
