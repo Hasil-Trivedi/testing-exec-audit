@@ -70,17 +70,27 @@ fluent-bit:
         local kp   = record["process_kprobe"]
         local pex  = record["process_exit"]
 
+        -- Helper: returns true ONLY if this is an interactive exec/terminal session
+        -- (in_init_tree == false means spawned via kubectl exec / ArgoCD terminal, NOT main container app)
+        local function is_terminal_session(p)
+          if p == nil then return false end
+          if p["in_init_tree"] == true then return false end
+          local pod = p["pod"]
+          if pod == nil then return false end
+          return true
+        end
+
         -- 1. Command Input (process_exec)
         if pe ~= nil then
-          local p   = pe["process"] or {}
-          local pod = p["pod"] or {}
-          local c   = pod["container"] or {}
-
-          if pod["namespace"] ~= "app" then
+          local p = pe["process"] or {}
+          if not is_terminal_session(p) then
             return -1, timestamp, record
           end
 
+          local pod = p["pod"] or {}
+          local c   = pod["container"] or {}
           local bin = p["binary"] or ""
+
           if string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
             return -1, timestamp, record
           end
@@ -108,15 +118,14 @@ fluent-bit:
 
         -- 2. Buffer Command Output lines (process_kprobe)
         if kp ~= nil and kp["policy_name"] == "capture-command-output" then
-          local p   = kp["process"] or {}
-          local pod = p["pod"] or {}
-          local bin = p["binary"] or ""
-
-          if pod["namespace"] ~= "app" then
+          local p = kp["process"] or {}
+          if not is_terminal_session(p) then
             return -1, timestamp, record
           end
 
-          if bin == "/bin/sh" or string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
+          local bin = p["binary"] or ""
+          if bin == "/bin/sh" or bin == "/bin/bash" or bin == "/usr/bin/bash"
+             or string.find(bin, "^/proc/self/fd/") or bin == "/usr/sbin/runc" then
             return -1, timestamp, record
           end
 
@@ -130,24 +139,26 @@ fluent-bit:
           if ok and decoded_out ~= "" then
             local eid = p["exec_id"] or "unknown"
             local clean_chunk = strip_ansi(decoded_out)
-            out_buf[eid] = (out_buf[eid] or "") .. clean_chunk
+            -- Cap buffer at 16KB per command to protect Fluent Bit memory
+            if #(out_buf[eid] or "") < 16384 then
+              out_buf[eid] = (out_buf[eid] or "") .. clean_chunk
+            end
           end
 
-          -- Hold back individual lines until process_exit flushes the full output
           return -1, timestamp, record
         end
 
         -- 3. Flush Combined Command Output when command finishes (process_exit)
         if pex ~= nil then
           local p   = pex["process"] or {}
-          local pod = p["pod"] or {}
-          local c   = pod["container"] or {}
           local eid = p["exec_id"] or ""
 
           if eid ~= "" and out_buf[eid] ~= nil then
             local full_output = string.gsub(out_buf[eid], "[\r\n]+$", "")
-            out_buf[eid] = nil  -- Free memory
+            out_buf[eid] = nil
 
+            local pod  = p["pod"] or {}
+            local c    = pod["container"] or {}
             local bin  = p["binary"] or ""
             local args = p["arguments"] or ""
             local cmd  = string.gsub(bin .. " " .. args, "%s+$", "")

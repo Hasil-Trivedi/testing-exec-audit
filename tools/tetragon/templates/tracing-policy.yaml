@@ -42,6 +42,4 @@ spec:
         - "/bin/sh"
         - "/proc/self/fd/7"
         - "/usr/sbin/runc"
-
-
-- inInitTree: false
+    - inInitTree: false
