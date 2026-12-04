@@ -49,25 +49,6 @@ fluent-bit:
         ["noise"] = true,
       }
 
-      -- 3. Interactive shells whose output should not be logged as keystrokes
-      local shell_bins = {
-        ["/bin/sh"]       = true,
-        ["/bin/bash"]     = true,
-        ["/usr/bin/bash"] = true,
-        ["/bin/ash"]      = true,
-      }
-
-      -- 4. Noisy binaries/probes to always ignore
-      local ignored_bins = {
-        ["/usr/sbin/runc"]             = true,
-        ["/usr/bin/lsblk"]             = true,
-        ["/bin/lsblk"]                 = true,
-        ["/usr/bin/blkid"]             = true,
-        ["/sbin/blkid"]                = true,
-        ["/usr/bin/clickhouse-client"] = true,
-        ["/opt/datadog-agent/bin/agent"] = true,
-      }
-
       local function b64dec(data)
         data = string.gsub(data, '[^' .. b .. '=]', '')
         return (data:gsub('.', function(x)
