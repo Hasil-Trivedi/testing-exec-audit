@@ -23,19 +23,19 @@ spec:
         values:
         - "/dev/pts/"
 
-  # - call: "sys_writev"
-  #   syscall: true
-  #   args:
-  #   - index: 0
-  #     type: "fd"            # was "int"
-  #   - index: 1
-  #     type: "char_iovec"
-  #     sizeArgIndex: 3
-  #   - index: 2
-  #     type: "int"
-  #   selectors:
-  #   - matchArgs:
-  #     - index: 0
-  #       operator: "Prefix"
-  #       values:
-  #       - "/dev/pts/"
+  - call: "sys_writev"
+    syscall: true
+    args:
+    - index: 0
+      type: "fd"            # was "int"
+    - index: 1
+      type: "char_iovec"
+      sizeArgIndex: 3
+    - index: 2
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/dev/pts/"
