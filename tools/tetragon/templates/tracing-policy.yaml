@@ -39,3 +39,17 @@ spec:
         operator: "Prefix"
         values:
         - "/dev/pts/"
+
+  - call: "sys_sendfile64"
+    syscall: true
+    args:
+    - index: 0
+      type: "fd"        # out_fd: where the data goes
+    - index: 1
+      type: "fd"        # in_fd: the file being read
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/dev/pts/"
