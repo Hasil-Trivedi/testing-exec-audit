@@ -3,7 +3,7 @@ tetragon:
     enableK8sAPI: true
     enablePolicyFilter: true
     exportAllowList: |-
-      {"namespace": ["app"]}
+      {"namespace": ["app"],"labels": ["app=test-app-2"]}
     exportDenyList: |-
       {"health_check":true}
       {"namespace":["","cilium","kube-system"]}
