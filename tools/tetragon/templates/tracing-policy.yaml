@@ -19,20 +19,10 @@ spec:
     selectors:
     - matchArgs:
       - index: 0
-        operator: "Equal"
+        operator: "Prefix"
         values:
-        - "1"
-        - "2"
-      matchBinaries:
-      - operator: "NotIn"
-        values:
-        - "/bin/sh"
-        - "/bin/bash"
-        - "/usr/bin/bash"
-        - "/bin/ash"
-        - "/proc/self/fd/7"
-        - "/usr/sbin/runc"
-
+          - "/dev/pts/"
+          
   - call: "sys_writev"
     syscall: true
     args:
@@ -46,16 +36,6 @@ spec:
     selectors:
     - matchArgs:
       - index: 0
-        operator: "Equal"
+        operator: "Prefix"
         values:
-        - "1"
-        - "2"
-      matchBinaries:
-      - operator: "NotIn"
-        values:
-        - "/bin/sh"
-        - "/bin/bash"
-        - "/usr/bin/bash"
-        - "/bin/ash"
-        - "/proc/self/fd/7"
-        - "/usr/sbin/runc"
+          - "/dev/pts/"
