@@ -10,7 +10,7 @@ spec:
     syscall: true
     args:
     - index: 0
-      type: "int"
+      type: "fd"            # was "int": resolves fd -> path so Prefix works
     - index: 1
       type: "char_buf"
       sizeArgIndex: 3
@@ -21,13 +21,13 @@ spec:
       - index: 0
         operator: "Prefix"
         values:
-          - "/dev/pts/"
-          
+        - "/dev/pts/"
+
   - call: "sys_writev"
     syscall: true
     args:
     - index: 0
-      type: "int"
+      type: "fd"            # was "int"
     - index: 1
       type: "char_iovec"
       sizeArgIndex: 3
@@ -38,4 +38,4 @@ spec:
       - index: 0
         operator: "Prefix"
         values:
-          - "/dev/pts/"
+        - "/dev/pts/"

@@ -135,9 +135,6 @@ fluent-bit:
           return session_map[peid]
         end
 
-        -- TEMP
-        if eid ~= "" then session_map[eid] = "unfiltered" end
-        return "unfiltered"
 
         -- C. Could this be the START of a new terminal session?
         --    Yes only if:
@@ -146,7 +143,6 @@ fluent-bit:
         --      - it is a shell started with NO arguments at all.
         --    A shell with ANY argument (sh script.sh, sh -c "...", sh -e -c ...)
         --    is automation, so it is not accepted.
-        --[==[
         local is_tty_exec = string.find(parent_args, "%-%-console%-socket") ~= nil
         local is_interactive_shell = shell_bins[bin] and args == ""
 
@@ -160,7 +156,6 @@ fluent-bit:
 
         -- Not part of any terminal session -> caller will drop the event
         return nil
-        ]==]
       end 
 
       -- ===================================================================
