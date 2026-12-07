@@ -6,50 +6,59 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   kprobes:
-  - call: "sys_write"
-    syscall: true
+  - call: "pty_write"
+    syscall: false
     args:
-    - index: 0
-      type: "fd"            # was "int": resolves fd -> path so Prefix works
     - index: 1
       type: "char_buf"
       sizeArgIndex: 3
     - index: 2
       type: "size_t"
-    selectors:
-    - matchArgs:
-      - index: 0
-        operator: "Prefix"
-        values:
-        - "/dev/pts/"
 
-  - call: "sys_writev"
-    syscall: true
-    args:
-    - index: 0
-      type: "fd"            # was "int"
-    - index: 1
-      type: "char_iovec"
-      sizeArgIndex: 3
-    - index: 2
-      type: "int"
-    selectors:
-    - matchArgs:
-      - index: 0
-        operator: "Prefix"
-        values:
-        - "/dev/pts/"
+  # - call: "sys_write"
+  #   syscall: true
+  #   args:
+  #   - index: 0
+  #     type: "fd"            # was "int": resolves fd -> path so Prefix works
+  #   - index: 1
+  #     type: "char_buf"
+  #     sizeArgIndex: 3
+  #   - index: 2
+  #     type: "size_t"
+  #   selectors:
+  #   - matchArgs:
+  #     - index: 0
+  #       operator: "Prefix"
+  #       values:
+  #       - "/dev/pts/"
 
-  - call: "sys_sendfile64"
-    syscall: true
-    args:
-    - index: 0
-      type: "fd"        # out_fd: where the data goes
-    - index: 1
-      type: "fd"        # in_fd: the file being read
-    selectors:
-    - matchArgs:
-      - index: 0
-        operator: "Prefix"
-        values:
-        - "/dev/pts/"
+  # - call: "sys_writev"
+  #   syscall: true
+  #   args:
+  #   - index: 0
+  #     type: "fd"            # was "int"
+  #   - index: 1
+  #     type: "char_iovec"
+  #     sizeArgIndex: 3
+  #   - index: 2
+  #     type: "int"
+  #   selectors:
+  #   - matchArgs:
+  #     - index: 0
+  #       operator: "Prefix"
+  #       values:
+  #       - "/dev/pts/"
+
+  # - call: "sys_sendfile64"
+  #   syscall: true
+  #   args:
+  #   - index: 0
+  #     type: "fd"        # out_fd: where the data goes
+  #   - index: 1
+  #     type: "fd"        # in_fd: the file being read
+  #   selectors:
+  #   - matchArgs:
+  #     - index: 0
+  #       operator: "Prefix"
+  #       values:
+  #       - "/dev/pts/"

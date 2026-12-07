@@ -261,21 +261,13 @@ fluent-bit:
             return -1, timestamp, record
           end
 
-          -- args[2] is the written bytes (base64)
-          local args_tbl = kp["args"] or {}
+          -- find the written bytes (base64), wherever they sit in args
           local eid = p["exec_id"] or "unknown"
 
-          -- sendfile has no buffer, only source path; cat calls it in a loop, so record once
-          local fn = kp["function_name"] or ""
-          if string.find(fn, "sendfile", 1, true) then
-            if out_buf[eid] == nil then
-              local src = ((args_tbl[2] or {})["file_arg"] or {})["path"] or "unknown"
-              out_buf[eid] = "[output sent directly from " .. src .. " via sendfile; content not captured]\n"
-            end
-            return -1, timestamp, record
+          local b64_out
+          for _, a in ipairs(kp["args"] or {}) do
+            if a["bytes_arg"] ~= nil then b64_out = a["bytes_arg"]; break end
           end
-          
-          local b64_out  = (args_tbl[2] or {})["bytes_arg"]
           if b64_out == nil or b64_out == "" then
             return -1, timestamp, record
           end
