@@ -10,7 +10,7 @@ tetragon:
     enableK8sAPI: true
     enablePolicyFilter: true
     exportAllowList: |-
-      {"event_set":["PROCESS_EXEC","PROCESS_KPROBE"],"labels": ["audit-logging"]}
+      {"labels": ["audit-logging"]}
     exportDenyList: |-
       {"health_check":true}
       {"namespace":["","cilium","kube-system"]}
