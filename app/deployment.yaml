@@ -27,3 +27,36 @@ spec:
             requests:
               cpu: 25m
               memory: 32Mi
+
+---
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-app-deployment
+  namespace: app
+  labels:
+    app: test-app-2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: test-app-2
+  template:
+    metadata:
+      labels:
+        app: test-app-2
+        audit-logging: "true"
+    spec:
+      containers:
+        - name: test-app
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 80
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+            requests:
+              cpu: 25m
+              memory: 32Mi
