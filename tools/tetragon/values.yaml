@@ -1,9 +1,16 @@
+ttyCapture:
+  enabled: true
+ 
+  podSelector:
+    matchLabels:
+      audit-logging: "true"
+
 tetragon:
   tetragon:
     enableK8sAPI: true
     enablePolicyFilter: true
     exportAllowList: |-
-      {"namespace": ["app"],"labels": ["app=test-app-2"]}
+      {"namespace": ["app"],"labels": ["audit-logging:true"]}
     exportDenyList: |-
       {"health_check":true}
       {"namespace":["","cilium","kube-system"]}
