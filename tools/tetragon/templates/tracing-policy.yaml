@@ -6,7 +6,8 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   podSelector:
-    audit-logging: "true"
+    matchLabels:
+      audit-logging: "true"
   kprobes:
   - call: "pty_write"
     syscall: false
