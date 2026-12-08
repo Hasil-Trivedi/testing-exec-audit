@@ -6,7 +6,8 @@ metadata:
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:
   podSelector:
-      {{- toYaml .Values.ttyCapture.podSelector | nindent 4 }}
+      matchLabels:
+        audit-logging: "true"
   kprobes:
   - call: "pty_write"
     syscall: false
