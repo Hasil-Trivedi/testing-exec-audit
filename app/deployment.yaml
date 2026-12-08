@@ -33,7 +33,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: test-app-deployment
+  name: test-app-deployment-2
   namespace: app
   labels:
     app: test-app-2
