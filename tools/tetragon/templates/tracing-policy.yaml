@@ -7,7 +7,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      audit-logging: true
+      audit-logging: "true"
   kprobes:
   - call: "pty_write"
     syscall: false

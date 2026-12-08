@@ -19,7 +19,7 @@ metadata:
   namespace: app
 spec:
   selector:
-    audit-logging: true
+    audit-logging: "true"
   ports:
     - port: 80
       targetPort: 80
