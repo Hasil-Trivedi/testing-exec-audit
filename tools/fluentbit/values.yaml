@@ -33,22 +33,21 @@ fluent-bit:
       local b = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
       -- ===================================================================
-      -- IN-MEMORY STATE (lives only while the Fluent Bit pod is running)
+      -- IN-MEMORY STATE (lost when the Fluent Bit pod restarts)
       -- ===================================================================
-      local out_buf     = {}  -- exec_id -> collected output text of that command
-      local session_map = {}  -- exec_id -> root terminal session id (all child commands map to it)
+      local out_buf     = {}  -- exec_id -> collected output of that command
+      local session_map = {}  -- exec_id -> root terminal session id
 
       -- ===================================================================
-      -- FILTER 1: NAMESPACE ALLOWLIST (default deny)
-      -- Any namespace NOT listed here is dropped. Add more like:
-      --   ["another-ns"] = true,
+      -- CONFIG
       -- ===================================================================
-      local allowed_ns = {
-        ["app"] = true,
-      }
+      -- Second-layer pod label check (Tetragon already filters at export).
+      -- Set REQUIRED_LABEL to nil to disable.
+      local REQUIRED_LABEL_KEY   = "audit-logging"
+      local REQUIRED_LABEL_VALUE = "true"
 
-      -- Interactive shells. Their own write() output is just the echo of
-      -- what you type, so we don't log it as command output.
+      local MAX_OUTPUT_BYTES = 16384
+
       local shell_bins = {
         ["/bin/sh"]       = true,
         ["/bin/bash"]     = true,
@@ -56,9 +55,6 @@ fluent-bit:
         ["/bin/ash"]      = true,
       }
 
-      -- ===================================================================
-      -- FILTER 4: NOISY BINARIES (always dropped, even inside a session)
-      -- ===================================================================
       local ignored_bins = {
         ["/usr/sbin/runc"]               = true,
         ["/usr/bin/lsblk"]               = true,
@@ -72,8 +68,6 @@ fluent-bit:
       -- ===================================================================
       -- HELPERS
       -- ===================================================================
-
-      -- Decode base64 (Tetragon sends exec_id and write() bytes as base64)
       local function b64dec(data)
         data = string.gsub(data, '[^' .. b .. '=]', '')
         return (data:gsub('.', function(x)
@@ -89,15 +83,12 @@ fluent-bit:
         end))
       end
 
-      -- Remove terminal color/cursor escape codes and carriage returns
       local function strip_ansi(str)
         str = string.gsub(str, "\27%[[0-9;?]*[a-zA-Z]", "")
         str = string.gsub(str, "\r", "")
         return str
       end
 
-      -- Turn the base64 exec_id into a readable session id.
-      -- ':' and '*' are replaced with '-' so it is safe in a log stream name.
       local function format_id(raw_id)
         local sid = raw_id or "unknown"
         local ok, decoded = pcall(b64dec, sid)
@@ -108,10 +99,9 @@ fluent-bit:
       end
 
       -- ===================================================================
-      -- FILTER 3: INTERACTIVE TTY SESSION CHECK
-      -- Returns the root session id if this process belongs to a human
-      -- terminal session, or nil if it is automation (probes, cron, daemons).
-      -- This is the filter that removes your 15-second health checks.
+      -- TTY SESSION CHECK
+      -- Returns the root session id for a human terminal session, or nil
+      -- for automation (probes, cron, daemons).
       -- ===================================================================
       local function get_tty_session(p, parent)
         local eid         = p["exec_id"] or ""
@@ -120,67 +110,53 @@ fluent-bit:
         local args        = p["arguments"] or ""
         local parent_args = (parent or {})["arguments"] or ""
 
-        -- A. This process is already tracked -> reuse its session id
+        -- A. already tracked
         if eid ~= "" and session_map[eid] ~= nil then
           return session_map[eid]
         end
 
-        -- B. Its parent is a tracked session process -> inherit the session id.
-        --    This is how every command typed inside the shell gets linked
-        --    back to the one terminal session.
+        -- B. parent is tracked -> inherit its session
         if peid ~= "" and session_map[peid] ~= nil then
-          if eid ~= "" then
-            session_map[eid] = session_map[peid]
-          end
+          if eid ~= "" then session_map[eid] = session_map[peid] end
           return session_map[peid]
         end
 
-
-        -- C. Could this be the START of a new terminal session?
-        --    Yes only if:
-        --      - the parent was launched with --console-socket
-        --        (ArgoCD terminal or kubectl exec -it), OR
-        --      - it is a shell started with NO arguments at all.
-        --    A shell with ANY argument (sh script.sh, sh -c "...", sh -e -c ...)
-        --    is automation, so it is not accepted.
+        -- C. start of a new terminal session?
         local is_tty_exec = string.find(parent_args, "%-%-console%-socket") ~= nil
         local is_interactive_shell = shell_bins[bin] and args == ""
 
         if is_tty_exec or is_interactive_shell then
           local root_sid = format_id(eid ~= "" and eid or peid)
-          if eid ~= "" then
-            session_map[eid] = root_sid
-          end
+          if eid ~= "" then session_map[eid] = root_sid end
           return root_sid
         end
 
-        -- Not part of any terminal session -> caller will drop the event
         return nil
-      end 
+      end
 
       -- ===================================================================
-      -- FILTERS 1 + 4 + misc: basic "is this process even eligible?" check
-      -- Runs BEFORE the TTY check so unwanted events are dropped cheaply.
+      -- ELIGIBILITY CHECK (cheap, runs before the TTY check)
       -- ===================================================================
       local function is_allowed_process(p)
         if p == nil then return false end
-
-        -- Skip container init processes (runtime setup, not user activity)
         if p["in_init_tree"] == true then return false end
 
-        -- Event has no Kubernetes pod info -> host process, not a pod
         local pod = p["pod"]
         if pod == nil then return false end
 
-        -- FILTER 1: namespace allowlist (default deny)
-        --[==[ if not allowed_ns[pod["namespace"] or ""] then return false end ]==]
+        -- Second-layer label check (optional)
+        if REQUIRED_LABEL_KEY ~= nil then
+          local labels = pod["pod_labels"] or {}
+          if labels[REQUIRED_LABEL_KEY] ~= REQUIRED_LABEL_VALUE then
+            return false
+          end
+        end
 
-        -- FILTER 4: noisy binaries, runc fd tricks, ArgoCD repo-server temp dirs
         local bin = p["binary"] or ""
         local cwd = p["cwd"] or ""
         if ignored_bins[bin]
-           or string.find(bin, "^/proc/self/fd/")
-           or string.find(cwd, "^/tmp/_argocd%-repo") then
+          or string.find(bin, "^/proc/self/fd/")
+          or string.find(cwd, "^/tmp/_argocd%-repo") then
           return false
         end
 
@@ -188,26 +164,24 @@ fluent-bit:
       end
 
       -- ===================================================================
-      -- MAIN ENTRY POINT: called once per Tetragon event
-      -- Return codes: -1 = drop the event, 2 = keep, with a new record
+      -- MAIN ENTRY POINT
+      -- Return codes: -1 = drop, 2 = keep with new record
       -- ===================================================================
       function slim(tag, timestamp, record)
-        local pe  = record["process_exec"]    -- a command was started
-        local kp  = record["process_kprobe"]  -- a write() happened (output)
-        local pex = record["process_exit"]    -- a command finished
+        local pe  = record["process_exec"]
+        local kp  = record["process_kprobe"]
+        local pex = record["process_exit"]
 
         -- ---------------------------------------------------------------
-        -- EVENT TYPE 1: command typed / started -> emit "command_input"
+        -- EVENT 1: command started -> "command_input"
         -- ---------------------------------------------------------------
         if pe ~= nil then
           local p = pe["process"] or {}
 
-          -- Filters 1 + 4
           if not is_allowed_process(p) then
             return -1, timestamp, record
           end
 
-          -- Filter 3 (TTY session). nil means automation, so drop it
           local root_sid = get_tty_session(p, pe["parent"])
           if root_sid == nil then
             return -1, timestamp, record
@@ -232,30 +206,27 @@ fluent-bit:
             uid       = p["uid"],
             cwd       = p["cwd"],
             exec_id   = p["exec_id"],
-            session   = root_sid,   -- used later to route to the right log stream
+            session   = root_sid,
           }
           return 2, timestamp, new
         end
 
         -- ---------------------------------------------------------------
-        -- EVENT TYPE 2: write() output -> buffer it, emit nothing yet
-        -- Only events from our TracingPolicy are considered.
+        -- EVENT 2: pty_write output -> buffer only, emit nothing yet
         -- ---------------------------------------------------------------
         if kp ~= nil and kp["policy_name"] == "capture-command-output" then
           local p = kp["process"] or {}
 
-          -- Filters 1 + 4
           if not is_allowed_process(p) then
             return -1, timestamp, record
           end
 
-          -- Shells only echo what you typed, so skip their writes
+          -- Shell writes are just the echo of typed characters
           local bin = p["binary"] or ""
           if shell_bins[bin] then
             return -1, timestamp, record
           end
 
-          -- Filter 3 (TTY session)
           local root_sid = get_tty_session(p, kp["parent"])
           if root_sid == nil then
             return -1, timestamp, record
@@ -274,30 +245,26 @@ fluent-bit:
 
           local ok, decoded_out = pcall(b64dec, b64_out)
           if ok and decoded_out ~= "" then
-            local eid = p["exec_id"] or "unknown"
             local clean_chunk = strip_ansi(decoded_out)
-            -- Cap at 16KB per command to protect Fluent Bit memory
-            if #(out_buf[eid] or "") < 16384 then
+            if #(out_buf[eid] or "") < MAX_OUTPUT_BYTES then
               out_buf[eid] = (out_buf[eid] or "") .. clean_chunk
             end
           end
 
-          -- Always drop the raw event; the combined output is sent on exit
+          -- raw event is always dropped; combined output is sent on exit
           return -1, timestamp, record
         end
 
         -- ---------------------------------------------------------------
-        -- EVENT TYPE 3: command finished -> emit one "command_output"
+        -- EVENT 3: command finished -> "command_output"
         -- ---------------------------------------------------------------
         if pex ~= nil then
           local p   = pex["process"] or {}
           local eid = p["exec_id"] or ""
 
-          -- LOOKUP ONLY. An exit event must never start a new session.
-          -- If the command was never tracked (not allowed / not TTY),
-          -- root_sid is nil and nothing is emitted.
+          -- lookup only: an exit event never starts a session
           local root_sid = session_map[eid]
-          if eid ~= "" then session_map[eid] = nil end  -- free memory
+          if eid ~= "" then session_map[eid] = nil end
 
           if eid ~= "" and out_buf[eid] ~= nil and root_sid ~= nil then
             local full_output = string.gsub(out_buf[eid], "[\r\n]+$", "")
@@ -326,11 +293,9 @@ fluent-bit:
             return 2, timestamp, new
           end
 
-          -- Clean up any leftover buffer for untracked commands
           if eid ~= "" then out_buf[eid] = nil end
         end
 
-        -- Anything else is dropped
         return -1, timestamp, record
       end
 
