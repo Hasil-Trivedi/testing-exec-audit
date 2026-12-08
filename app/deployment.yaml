@@ -41,11 +41,11 @@ spec:
   replicas: 1
   selector:
     matchLabels:
-      app: test-app-2
+      audit-logging: true
   template:
     metadata:
       labels:
-        audit-logging: "true"
+        audit-logging: true
     spec:
       containers:
         - name: test-app
