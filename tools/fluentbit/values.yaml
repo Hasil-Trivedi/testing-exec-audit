@@ -10,6 +10,13 @@ fluent-bit:
   tolerations:
     - operator: Exists
 
+# top level of the fluentbit values.yaml
+  env:
+    - name: ENV_NAME
+      value: "testing"
+    - name: CLUSTER_NAME
+      value: "tetragon-audit-test"
+
   resources:
     requests:
       cpu: 50m
@@ -68,6 +75,18 @@ fluent-bit:
       -- ===================================================================
       -- HELPERS
       -- ===================================================================
+
+      -- Keep only letters, digits, "-" and "_" so values are safe to use in
+      -- the Fluent Bit tag and in S3 object keys (no dots, colons, slashes).
+      local function clean(v)
+        if v == nil or v == "" then return "unknown" end
+        return (tostring(v):gsub("[^%w%-_]", "-"))
+      end
+
+      -- Set these as env vars on the Fluent Bit pod (ENV_NAME, CLUSTER_NAME)
+      local ENV_NAME     = clean(os.getenv("ENV_NAME"))
+      local CLUSTER_NAME = clean(os.getenv("CLUSTER_NAME"))
+
       local function b64dec(data)
         data = string.gsub(data, '[^' .. b .. '=]', '')
         return (data:gsub('.', function(x)
@@ -89,13 +108,14 @@ fluent-bit:
         return str
       end
 
+      -- Decode the exec_id and make it safe for tags / S3 keys
       local function format_id(raw_id)
         local sid = raw_id or "unknown"
         local ok, decoded = pcall(b64dec, sid)
         if ok and decoded ~= "" then
-          sid = string.gsub(decoded, "[:*]", "-")
+          sid = decoded
         end
-        return sid
+        return clean(sid)
       end
 
       -- ===================================================================
@@ -196,9 +216,11 @@ fluent-bit:
           local new = {
             type      = "command_input",
             time      = record["time"],
+            env       = ENV_NAME,
+            cluster   = CLUSTER_NAME,
             node      = record["node_name"],
             ns        = pod["namespace"],
-            pod       = pod["name"],
+            pod       = clean(pod["name"]),
             container = c["name"],
             bin       = bin,
             args      = args,
@@ -279,9 +301,11 @@ fluent-bit:
             local new = {
               type      = "command_output",
               time      = record["time"],
+              env       = ENV_NAME,
+              cluster   = CLUSTER_NAME,
               node      = record["node_name"],
               ns        = pod["namespace"],
-              pod       = pod["name"],
+              pod       = clean(pod["name"]),
               container = c["name"],
               bin       = bin,
               cmd       = cmd,
@@ -318,31 +342,10 @@ fluent-bit:
     # FILTERS run in order, top to bottom
     # ===================================================================
     filters: |
-      # Step 1: parse the JSON text in the "message" field into real fields
-      [FILTER]
-          Name         parser
-          Match        tetragon.audit
-          Key_Name     message
-          Parser       json
-          Reserve_Data On
-
-      # Step 2: ALL the filtering happens here (namespace allowlist,
-      # TTY session check, noisy binaries). Events that fail are dropped.
-      # Surviving events are rewritten into command_input / command_output.
-      [FILTER]
-          Name    lua
-          Match   tetragon.audit
-          script  /fluent-bit/scripts/slim.lua
-          call    slim
-
-      # Step 3: re-tag each record with its session id, so each terminal
-      # session gets its own CloudWatch log stream (session-<id>).
-      # The 4th argument "false" removes the original record, so nothing
-      # is duplicated. Records without a $session are not matched.
       [FILTER]
           Name          rewrite_tag
           Match         tetragon.audit
-          Rule          $session ^(.+)$ $1 false
+          Rule          $session ^(.+)$ audit.$pod.$session false
           Emitter_Name  session_emitter
 
     # ===================================================================
@@ -350,10 +353,16 @@ fluent-bit:
     # Match * covers the session-based tags created by rewrite_tag
     # ===================================================================
     outputs: |
+      # outputs
       [OUTPUT]
-          Name               cloudwatch_logs
-          Match              *
-          region             ap-south-1
-          log_group_name     /eks/tetragon-audit-test/tetragon-audit
-          log_stream_prefix  session-
-          auto_create_group  false
+          Name                          s3
+          Match                         audit.*
+          region                        ap-south-1
+          bucket                        audit-logs-<account-id>-ap-south-1
+          s3_key_format                 /${ENV_NAME}/${CLUSTER_NAME}/$TAG[1]/%Y/%m/%d/$TAG[2]/logs-$UUID.json.gz
+          s3_key_format_tag_delimiters  .
+          compression                   gzip
+          use_put_object                On
+          total_file_size               5M
+          upload_timeout                1m
+          store_dir                     /tmp/fluent-bit/s3
