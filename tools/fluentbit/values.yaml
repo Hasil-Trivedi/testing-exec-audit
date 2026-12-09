@@ -358,7 +358,7 @@ fluent-bit:
           Name                          s3
           Match                         audit.*
           region                        ap-south-1
-          bucket                        audit-logs-<account-id>-ap-south-1
+          bucket                        audit-logs-bucket-hasil
           s3_key_format                 /${ENV_NAME}/${CLUSTER_NAME}/$TAG[1]/%Y/%m/%d/$TAG[2]/logs-$UUID.json.gz
           s3_key_format_tag_delimiters  .
           compression                   gzip
