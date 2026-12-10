@@ -54,7 +54,7 @@ data "aws_iam_policy_document" "fluentbit_trust" {
     condition {
       test     = "StringEquals"
       variable = "${module.eks.oidc_provider}:sub"
-      values   = ["system:serviceaccount:fluentbit:fluentbit-fluent-bit"]
+      values   = ["system:serviceaccount:fluentbit:fluent-bit"]
     }
 
     condition {
