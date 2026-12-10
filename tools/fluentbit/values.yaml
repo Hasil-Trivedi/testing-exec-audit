@@ -343,11 +343,23 @@ fluent-bit:
     # ===================================================================
     filters: |
       [FILTER]
+          Name         parser
+          Match        tetragon.audit
+          Key_Name     message
+          Parser       json
+          Reserve_Data On
+
+      [FILTER]
+          Name    lua
+          Match   tetragon.audit
+          script  /fluent-bit/scripts/slim.lua
+          call    slim
+
+      [FILTER]
           Name          rewrite_tag
           Match         tetragon.audit
           Rule          $session ^(.+)$ audit.$pod.$session false
           Emitter_Name  session_emitter
-
     # ===================================================================
     # OUTPUT: send to CloudWatch Logs
     # Match * covers the session-based tags created by rewrite_tag
