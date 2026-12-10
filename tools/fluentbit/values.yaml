@@ -366,3 +366,13 @@ fluent-bit:
           total_file_size               5M
           upload_timeout                1m
           store_dir                     /tmp/fluent-bit/s3
+
+      [OUTPUT]
+        Name    stdout
+        Match   tetragon.audit
+        Format  json_lines
+
+      [OUTPUT]
+          Name    stdout
+          Match   audit.*
+          Format  json_lines
