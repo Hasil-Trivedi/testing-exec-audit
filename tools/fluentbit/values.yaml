@@ -368,9 +368,9 @@ fluent-bit:
           store_dir                     /tmp/fluent-bit/s3
 
       [OUTPUT]
-        Name    stdout
-        Match   tetragon.audit
-        Format  json_lines
+          Name    stdout
+          Match   tetragon.audit
+          Format  json_lines
 
       [OUTPUT]
           Name    stdout
